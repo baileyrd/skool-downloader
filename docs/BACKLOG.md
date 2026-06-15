@@ -20,6 +20,9 @@ work proceeds.
 | B12 | Fast resume: skip lessons proven complete by `lesson.json` (`resourceFiles` field) without opening a browser page; add `--force` | P1 | done |
 | B13 | Regenerate course index once per course instead of after every lesson (was an unawaited floating promise, 280 regens per run) | P2 | done |
 | B14 | Log hygiene: per-lesson `[m.l]` prefixes for interleaved concurrent output, redact signed tokens from stream URLs, list locked course names; vitest config excludes Playwright `tests/`; auth expiry reads the `auth_token` cookie | P2 | done |
+| B15 | Localize Google Docs/Sheets/Slides linked *inline* in lesson body content (B8 covered only resource-panel attachments); dedupe per document; normalize `/u/<N>/` account-prefixed export URLs | P2 | done |
+| B16 | Video download robustness: `--socket-timeout` + no-output stall watchdog so a hung yt-dlp can't freeze a whole `skool all` run; classify permanently-unavailable source videos (deleted/private) so they're recorded once and not re-scraped every run; clean single-line error reason; same stall watchdog added to `downloadAsset` | P1 | done |
+| B17 | Keep `bin/yt-dlp` fresh (a long-running nightly eventually hits YouTube extraction breakage only a yt-dlp update fixes; binary was downloaded once and never refreshed). Added `skool update-ytdlp` command (`Downloader.updateBinary`). Optional best-effort auto-refresh-on-age left out by choice (a bad release could break working downloads — the nightly can call `update-ytdlp` on its own cadence) | P2 | done |
 
 ---
 
@@ -154,3 +157,68 @@ deleted, community shut down).
 **Done when:** unit tests cover URL detection/rewriting for all three Google
 types and the fallback path; a lesson with a link-shared Google Doc resource
 ends up with a local file in `resources/`; typecheck + tests green.
+
+## B15 — Localize inline Google Docs/Sheets/Slides links (P2)
+
+`src/content-links.ts` (new), `src/downloader.ts` (`localizeContentLinks`),
+`src/index.ts` (lesson flow), `src/google-export.ts` (`/u/<N>/` normalization),
+`src/html-escape.ts` (`unescapeHtml`).
+
+B8 localized only resource-panel attachments. The common case in real courses
+is a Google Doc/Sheet linked *inside the lesson body* (a TipTap link mark),
+which `parseTipTapContent` renders as a plain `<a href>` and which the exporter
+never saw — so those Docs/Sheets stayed external. (Live check, AI Money Lab: of
+the inline `docs.google.com` links sampled, all were exportable yet none were
+localized.)
+
+- Detect exportable Google links among content anchors, dedupe by canonical
+  export URL so a document linked many times is fetched once, and rewrite the
+  inline anchors in place to the local `resources/` copy.
+- Filenames come from the link text (capped, extension-corrected), falling back
+  to `<kind> <id>`, disambiguated against the lesson's attachment filenames.
+- Localized files join `resourceFiles` so completeness verifies them; inline
+  export failures stay external links and do not fail the lesson.
+- `buildGoogleExportInfo` now normalizes `/<type>/u/<N>/d/<id>` address-bar
+  links to the canonical document before export.
+
+**Done when:** unit tests cover anchor extraction, per-document dedupe across
+`/u/N/`/query/hash variants, label/fallback naming, collision disambiguation,
+escaped-href decode/round-trip, and the rewrite; a real lesson with an inline
+link-shared Google Sheet ends up with a local `resources/*.xlsx` and a
+rewritten anchor; typecheck + tests green.
+
+## B16 — Video download robustness (P1)
+
+`src/downloader.ts` (`buildVideoArgs`, `downloadVideo`, `classifyVideoError`,
+`VideoDownloadError`), `src/index.ts` (video flow, manifest, summary),
+`src/shared.ts` (`LessonManifest`), `src/cli.ts` (`printRunSummary`).
+
+Surfaced by running `skool all`: `downloadVideo` awaited yt-dlp with no timeout,
+so a hung process (the wrapper never emits `close`/`error`) would stall the
+whole archive; and 9 lessons whose YouTube source had been deleted/made private
+failed every run, stayed permanently incomplete, and were re-scraped + re-tried
+each night while the summary misleadingly said "re-run to retry".
+
+- `buildVideoArgs` adds `--socket-timeout 30` so a dead connection is retried,
+  not blocked on.
+- `downloadVideo` runs the yt-dlp exec under a no-output stall watchdog
+  (`VIDEO_STALL_TIMEOUT_MS`, re-armed on every `progress`/`ytDlpEvent`); on
+  true silence it aborts via the exec's `AbortSignal` (yt-dlp-wrap `taskkill`s
+  the tree on Windows) and rejects. Slow-but-alive downloads never trip it.
+- `classifyVideoError` splits yt-dlp failures into `unavailable` (permanent:
+  deleted/private/removed/terminated/blocked) vs `failed` (transient, retried).
+  Permanent failures set `videoUnavailable` + reason in `lesson.json`, show a
+  notice on the lesson page, count under "Unavailable at source" in the
+  summary, and — unlike `videoFailed` — do not keep the lesson incomplete, so
+  the nightly stops re-attempting dead videos (`--force` still re-checks).
+- The logged error is now the single yt-dlp `ERROR:` line, not the raw blob.
+- Same hang class fixed for `downloadAsset` (images / resources / Google
+  exports): axios's `timeout` only bounds time-to-response, so a CDN that stops
+  sending mid-body would hang `pipeline` forever. A bytes-written stall watchdog
+  (`ASSET_STALL_TIMEOUT_MS`, polled so it never flips the source stream to
+  flowing mode) aborts the request via an `AbortSignal` and rejects.
+
+**Done when:** unit tests cover `--socket-timeout` and the permanent/transient
+classifier; a full `skool all` records the 9 dead videos as unavailable, the
+next run skips them (0 processed), and a forced single-lesson download still
+completes through the watchdog path; typecheck + tests green.

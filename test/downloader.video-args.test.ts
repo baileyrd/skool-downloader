@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildVideoArgs, redactUrlForLog } from '../src/downloader.js';
+import { buildVideoArgs, classifyVideoError, redactUrlForLog } from '../src/downloader.js';
 
 const URL = 'https://stream.mux.com/abc123.m3u8';
 const OUTPUT = '/tmp/out/video.mp4';
@@ -55,6 +55,11 @@ describe('buildVideoArgs', () => {
         // without backoff yt-dlp burns its retries in seconds and gives up.
         const sleeps = args.filter((_, i) => args[i - 1] === '--retry-sleep');
         expect(sleeps).toEqual(['fragment:exp=1:30', 'http:exp=1:30']);
+    });
+
+    it('sets a socket timeout so a dead connection is retried, not hung on', () => {
+        const args = buildVideoArgs(URL, OUTPUT);
+        expect(args[args.indexOf('--socket-timeout') + 1]).toBe('30');
     });
 
     it('never disables TLS certificate verification', () => {
@@ -112,6 +117,37 @@ describe('redactUrlForLog', () => {
         const junk = 'not a url '.repeat(20);
         const redacted = redactUrlForLog(junk);
         expect(redacted.length).toBeLessThanOrEqual(100);
+    });
+});
+
+describe('classifyVideoError', () => {
+    it('classifies permanent source-gone errors as unavailable', () => {
+        for (const raw of [
+            'ERROR: [youtube] JXH5YEm78rg: Video unavailable',
+            'ERROR: [youtube] dhAZ9Lnt_hE: Video unavailable. This video has been removed by the uploader',
+            'ERROR: [youtube] X: Private video. Sign in if you have been granted access',
+            'ERROR: [youtube] X: This video is private',
+            'ERROR: [youtube] X: This video is no longer available because the uploader has closed their YouTube account',
+            'ERROR: [youtube] X: This video is no longer available due to a copyright claim',
+            'ERROR: [youtube] X: This video has been removed for violating YouTube\'s Terms of Service',
+            'ERROR: [youtube] X: The uploader has not made this video available; account terminated',
+        ]) {
+            expect(classifyVideoError(raw), raw).toBe('unavailable');
+        }
+    });
+
+    it('classifies transient/recoverable errors as failed (retry)', () => {
+        for (const raw of [
+            'ERROR: unable to download video data: HTTP Error 500',
+            'ERROR: Unable to download webpage: The read operation timed out',
+            'ERROR: [youtube] X: Sign in to confirm you’re not a bot',
+            'ERROR: Requested format is not available',
+            'Error code: 1\n\nStderr:\nERROR: fragment not found; retrying',
+            'socket timeout',
+            '',
+        ]) {
+            expect(classifyVideoError(raw), raw).toBe('failed');
+        }
     });
 });
 

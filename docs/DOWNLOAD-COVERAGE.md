@@ -9,11 +9,11 @@ For each lesson in a classroom (`src/index.ts`, lesson task):
 
 | Content | Destination | How |
 |---------|-------------|-----|
-| Video | `<lessonIndex> - <title>.mp4` (stem capped at 60 chars; legacy archives keep `video.mp4` — migrate with `skool migrate-video-names <dir>`) | yt-dlp, capped at 1080p preferring H.264/AAC for player compatibility (override with `--quality <height\|best>`), streams merged via bundled ffmpeg, `+faststart` applied (`src/downloader.ts` `downloadVideo`) |
+| Video | `<lessonIndex> - <title>.mp4` (stem capped at 60 chars; legacy archives keep `video.mp4` — migrate with `skool migrate-video-names <dir>`) | yt-dlp, capped at 1080p preferring H.264/AAC for player compatibility (override with `--quality <height\|best>`), streams merged via bundled ffmpeg, `+faststart` applied. A `--socket-timeout` plus a no-output stall watchdog kill a hung download so one stuck video cannot freeze the run; a permanently-unavailable source video (deleted/private) is recorded, not retried (`src/downloader.ts` `downloadVideo`) |
 | Lesson text/body | `index.html` | Scraped rich-text content rendered into a styled offline page; embedded code blocks are preserved as part of the body |
 | Images in lesson content | `assets/` | Every `<img src>` is downloaded and the HTML rewritten to the local copy (`src/downloader.ts` `localizeImages`) |
 | Native file attachments | `resources/` | Download URL fetched per `file_id` from Skool's file API, then streamed to disk (`src/scraper.ts` resource extraction, `src/downloader.ts` `downloadAsset`) |
-| Google Docs/Sheets/Slides links | `resources/` | URL rewritten to Google's unauthenticated export endpoint (Docs → PDF, Sheets → XLSX, Slides → PPTX) and downloaded (`src/google-export.ts`); falls back to an external link with a warning if the export requires sign-in or is disabled |
+| Google Docs/Sheets/Slides links | `resources/` | Rewritten to Google's unauthenticated export endpoint (Docs → PDF, Sheets → XLSX, Slides → PPTX) and downloaded — both resource-panel attachments (`src/google-export.ts`, `src/index.ts`) and links embedded inline in the lesson body (`src/content-links.ts`, `src/downloader.ts` `localizeContentLinks`); inline links are rewritten in place to the local copy. Account-prefixed `/u/<N>/` links are normalized. Falls back to an external link with a warning if the export requires sign-in or is disabled |
 
 Per course:
 
@@ -56,9 +56,25 @@ has disabled downloads, Google serves an HTML page instead of the file; the
 downloader detects this, keeps the original external link, and logs a warning
 that the offline backup is incomplete.
 
+Both kinds of Google link are covered:
+
+- **Resource-panel attachments** — exported in the lesson resource loop
+  (`src/index.ts`).
+- **Links embedded inline in the lesson body** — exported by
+  `src/content-links.ts` + `Downloader.localizeContentLinks`, which dedupes by
+  document so a file linked many times is fetched once, names it from the link
+  text (falling back to `<kind> <id>`), and rewrites the inline anchors to the
+  local copy. Inline export failures stay external links and do **not** fail
+  the lesson (best-effort, like any external resource).
+
+Account-prefixed URLs (`/<type>/u/<N>/d/<id>`, inserted when a link is copied
+from the address bar while signed in) are normalized to the canonical document
+before export.
+
 Not exported (stay external links): published-to-web URLs (`/d/e/<token>`),
-Google Drive file links (`drive.google.com/file/...`), and Google Forms —
-these use different or nonexistent export endpoints.
+Google Drive file links (`drive.google.com/file/...`), Google Forms, and
+Google Vids (`docs.google.com/videos/...`) — these use different or
+nonexistent export endpoints.
 
 ### Other external hosts stay online-only
 
@@ -73,6 +89,19 @@ Resources discovered only by scraping the page DOM fall back to using the
 display *title* as the filename (`src/scraper.ts`, DOM merge). A native
 attachment titled "Starter Code" instead of "starter-code.zip" is saved with
 correct bytes but no extension.
+
+### Source videos that are deleted or private
+
+A lesson video hosted off-Skool (e.g. a YouTube embed) can disappear at the
+source — deleted, made private, channel terminated, or blocked. yt-dlp returns
+a permanent error (`Video unavailable`, `removed by the uploader`, …); these
+are classified by `classifyVideoError` (`src/downloader.ts`) and the lesson is
+recorded with `videoUnavailable` + the reason in `lesson.json`, shown on the
+lesson page as a notice, and counted under "Unavailable at source" in the run
+summary. Unlike a transient download failure it does **not** keep the lesson
+incomplete, so the nightly stops re-attempting a video that will never return
+(`--force` still re-checks). Transient failures (network, throttling, stalls,
+sign-in walls) stay marked for retry.
 
 ### Not classroom content at all
 

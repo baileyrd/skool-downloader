@@ -52,6 +52,10 @@ describe('parseArgs', () => {
         expect(parseArgs(['list']).command).toBe('list');
     });
 
+    it('parses update-ytdlp command', () => {
+        expect(parseArgs(['update-ytdlp']).command).toBe('update-ytdlp');
+    });
+
     it('parses all command with an output dir', () => {
         const parsed = parseArgs(['all', '-o', 'Z:\\skool_downloads']);
         expect(parsed.command).toBe('all');

@@ -126,6 +126,18 @@ If you manually move files or skip lessons, you can regenerate the master `index
 npm run regenerate-index
 ```
 
+### Keeping yt-dlp up to date
+The bundled `yt-dlp` binary is downloaded once on first run. YouTube changes
+frequently and an aging `yt-dlp` will eventually fail to extract some videos,
+so refresh it to the latest release with:
+
+```bash
+npm run skool update-ytdlp
+```
+
+For an unattended nightly archive, run this on your own cadence (e.g. weekly)
+before the archive step.
+
 ## 🛡 Disclaimer
 
 This tool is for **personal backup and offline viewing purposes only**. Please respect the content creators' terms of service and intellectual property rights. Do not distribute downloaded content without permission.

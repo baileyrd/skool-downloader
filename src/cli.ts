@@ -5,7 +5,7 @@ import { fileURLToPath } from 'url';
 import fs from 'fs-extra';
 import { Listr, PRESET_TIMER } from 'listr2';
 import { downloadCourse, type DownloadMode, type DownloadSummary } from './index.js';
-import type { VideoQuality } from './downloader.js';
+import { Downloader, type VideoQuality } from './downloader.js';
 import { login, getAuthStatus } from './auth.js';
 import { regenerateIndex } from './regenerate-index.js';
 import { regenerateGroupIndex } from './regenerate-group-index.js';
@@ -16,7 +16,7 @@ import { createConsoleLogger, type Logger } from './logger.js';
 import { extractGroupSlug, reconcileGroupDir } from './reconcile-group.js';
 
 export type CliArgs = {
-    command?: 'login' | 'download' | 'regenerate-index' | 'migrate-video-names' | 'list' | 'all' | 'help';
+    command?: 'login' | 'download' | 'regenerate-index' | 'migrate-video-names' | 'list' | 'all' | 'update-ytdlp' | 'help';
     migrateDir?: string;
     url?: string;
     outputDir?: string;
@@ -29,7 +29,7 @@ export type CliArgs = {
 };
 
 function showHelp() {
-    console.log(`\nSkool Downloader\n\nUsage:\n  skool                          Interactive mode\n  skool login                    Log in to Skool\n  skool list                     List the communities your account belongs to\n  skool all                      Archive every community your account belongs to\n  skool <classroom-url>          Download a course\n  skool <group-classroom-url>    Download all courses in a community\n  skool <lesson-url>             Download a single lesson (URL with ?md=)\n  skool regenerate-index         Regenerate all course indexes\n  skool migrate-video-names <dir>  Rename legacy video.mp4 files to lesson-title names\n\nOptions:\n  -o, --output <dir>             Output directory (course root)\n  -c, --concurrency <number>     Lesson concurrency (default: 8)\n  -q, --quality <height|best>    Max video height, e.g. 1080 (default) or 'best'\n  --force                        Re-scrape lessons even if already complete on disk\n  --course                       Force course mode (ignore ?md=)\n  --lesson                       Force lesson mode\n  --lesson-id <id>               Explicit lesson id\n  -h, --help                     Show help\n`);
+    console.log(`\nSkool Downloader\n\nUsage:\n  skool                          Interactive mode\n  skool login                    Log in to Skool\n  skool list                     List the communities your account belongs to\n  skool all                      Archive every community your account belongs to\n  skool <classroom-url>          Download a course\n  skool <group-classroom-url>    Download all courses in a community\n  skool <lesson-url>             Download a single lesson (URL with ?md=)\n  skool regenerate-index         Regenerate all course indexes\n  skool migrate-video-names <dir>  Rename legacy video.mp4 files to lesson-title names\n  skool update-ytdlp             Update the bundled yt-dlp binary to the latest release\n\nOptions:\n  -o, --output <dir>             Output directory (course root)\n  -c, --concurrency <number>     Lesson concurrency (default: 8)\n  -q, --quality <height|best>    Max video height, e.g. 1080 (default) or 'best'\n  --force                        Re-scrape lessons even if already complete on disk\n  --course                       Force course mode (ignore ?md=)\n  --lesson                       Force lesson mode\n  --lesson-id <id>               Explicit lesson id\n  -h, --help                     Show help\n`);
 }
 
 /**
@@ -54,6 +54,10 @@ export function parseArgs(args: string[]): CliArgs {
         }
         if (arg === 'all') {
             parsed.command = 'all';
+            continue;
+        }
+        if (arg === 'update-ytdlp') {
+            parsed.command = 'update-ytdlp';
             continue;
         }
         if (arg === 'regenerate-index') {
@@ -277,6 +281,7 @@ function printRunSummary(
     const processed = total(s => s.completedLessons) - skipped;
     const failedLessons = total(s => s.failedLessons);
     const failedVideos = total(s => s.failedVideos);
+    const unavailableVideos = total(s => s.unavailableVideos);
     const failedResources = total(s => s.failedResources);
     const newVideos = total(s => s.downloadedVideos);
     const newVideoBytes = total(s => s.downloadedVideoBytes);
@@ -295,6 +300,9 @@ function printRunSummary(
     }
     if (failedVideos > 0 || failedResources > 0) {
         print(`Missing from backup: ${failedVideos} videos, ${failedResources} resources — re-run to retry.`);
+    }
+    if (unavailableVideos > 0) {
+        print(`Unavailable at source: ${unavailableVideos} video${unavailableVideos === 1 ? '' : 's'} removed/private on the host — recorded, not retried.`);
     }
     if (moved > 0 || removedDuplicates > 0) {
         print(`Reconciled: ${moved} folders renamed (index shift), ${removedDuplicates} duplicates removed.`);
@@ -622,6 +630,11 @@ async function runWithArgs(args: CliArgs) {
 
     if (args.command === 'login') {
         await login();
+        return;
+    }
+
+    if (args.command === 'update-ytdlp') {
+        await new Downloader(createConsoleLogger()).updateBinary();
         return;
     }
 

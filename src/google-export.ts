@@ -41,7 +41,11 @@ export function buildGoogleExportInfo(url: string): GoogleExportInfo | null {
         return null;
     }
 
-    const match = parsed.pathname.match(/^\/(document|spreadsheets|presentation)\/d\/([a-zA-Z0-9_-]+)/);
+    // Tolerate an optional `/u/<N>/` account-index segment (e.g.
+    // `/spreadsheets/u/0/d/<id>`), which Google inserts when a link is copied
+    // from the address bar while signed in. The export endpoint works on the
+    // canonical `/<type>/d/<id>` form rebuilt below, so the prefix is dropped.
+    const match = parsed.pathname.match(/^\/(document|spreadsheets|presentation)\/(?:u\/\d+\/)?d\/([a-zA-Z0-9_-]+)/);
     if (!match) {
         return null;
     }

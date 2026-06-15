@@ -31,3 +31,19 @@ export function escapeHtml(value: string): string {
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
 }
+
+/**
+ * Reverses {@link escapeHtml}: turns the five escaped entities back into the
+ * literal characters. The replacement order is the exact inverse of
+ * `escapeHtml` (`&amp;` last) so a value that was escaped once round-trips
+ * exactly — e.g. a link href escaped into lesson content can be decoded back
+ * to a real URL before parsing.
+ */
+export function unescapeHtml(value: string): string {
+    return value
+        .replace(/&#39;/g, "'")
+        .replace(/&quot;/g, '"')
+        .replace(/&gt;/g, '>')
+        .replace(/&lt;/g, '<')
+        .replace(/&amp;/g, '&');
+}

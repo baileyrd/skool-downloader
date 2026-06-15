@@ -1,5 +1,5 @@
 import { Scraper, Module } from './scraper.js';
-import { Downloader, type VideoQuality } from './downloader.js';
+import { Downloader, VideoDownloadError, type VideoQuality } from './downloader.js';
 import { regenerateIndex } from './regenerate-index.js';
 import { regenerateGroupIndex } from './regenerate-group-index.js';
 import { reconcileLessonDirs, type ExpectedLesson } from './reconcile-lessons.js';
@@ -146,6 +146,11 @@ export type DownloadSummary = {
      * failed) even though the lesson itself completed.
      */
     failedVideos: number;
+    /**
+     * Lessons whose video is permanently gone at the source (deleted/private).
+     * Recorded and shown as a gap, but not retried on subsequent runs.
+     */
+    unavailableVideos: number;
     /** Videos actually fetched this run (existing files don't count). */
     downloadedVideos: number;
     /** Total size in bytes of videos fetched this run. */
@@ -270,6 +275,7 @@ export async function downloadCourse(options: DownloadOptions): Promise<Download
     let skippedLessons = 0;
     let failedResources = 0;
     let failedVideos = 0;
+    let unavailableVideos = 0;
     let downloadedVideos = 0;
     let downloadedVideoBytes = 0;
     let downloadedResources = 0;
@@ -533,6 +539,11 @@ export async function downloadCourse(options: DownloadOptions): Promise<Download
                             // counts: the manifest must not claim completeness, so
                             // the next run retries the lesson.
                             let videoFailed = Boolean(lessonData.videoExtractionFailed);
+                            // Set when the source video is permanently gone (deleted/
+                            // private). Recorded but, unlike videoFailed, does not keep
+                            // the lesson incomplete — retrying never recovers it.
+                            let videoUnavailable = false;
+                            let videoUnavailableReason: string | undefined;
                             // Title-based video name; archives downloaded before this
                             // scheme keep their `video.mp4` and are never re-fetched.
                             let videoFile = buildVideoFileName(lIndex, lesson.title);
@@ -560,8 +571,14 @@ export async function downloadCourse(options: DownloadOptions): Promise<Download
                                         downloadedVideoBytes += videoResult.bytes;
                                     }
                                 } catch (err) {
-                                    videoFailed = true;
-                                    lessonLogger.warn(`    ⚠️ Failed to download video for ${lesson.title}`);
+                                    if (err instanceof VideoDownloadError && err.kind === 'unavailable') {
+                                        videoUnavailable = true;
+                                        videoUnavailableReason = err.detail;
+                                        lessonLogger.warn(`    ⚠️ Video unavailable at source for ${lesson.title} — recorded; not retried.`);
+                                    } else {
+                                        videoFailed = true;
+                                        lessonLogger.warn(`    ⚠️ Failed to download video for ${lesson.title}`);
+                                    }
                                 }
                             }
 
@@ -643,6 +660,21 @@ export async function downloadCourse(options: DownloadOptions): Promise<Download
                                 results.forEach(r => { if (r) resourcesHtml.push(r); });
                             }
 
+                            // Google Docs/Sheets/Slides linked inline in the lesson
+                            // body (not as resource attachments) are localized into
+                            // the same resources/ folder and their links rewritten.
+                            // Restricted files stay as external links. Localized
+                            // files join resourceFiles so completeness verifies them.
+                            updateStatus('Localizing linked Google Docs...');
+                            const contentResult = await downloader.localizeContentLinks(localizedHtml, lessonDir, {
+                                usedFileNames: resourceFiles,
+                                logger: lessonLogger
+                            });
+                            downloadedResources += contentResult.downloaded;
+                            for (const file of contentResult.files) {
+                                if (!resourceFiles.includes(file)) resourceFiles.push(file);
+                            }
+
                             const isRootLesson = mInfo.moduleDirName.length === 0;
                             const groupLink = isRootLesson ? '../../index.html' : '../../../index.html';
                             const courseLink = isRootLesson ? '../index.html' : '../../index.html';
@@ -709,6 +741,15 @@ export async function downloadCourse(options: DownloadOptions): Promise<Download
                                     img { max-width: 100%; border-radius: 10px; height: auto; margin: 14px 0; }
                                     .content { font-size: 1.05rem; }
                                     .content p { margin-bottom: 1.2em; }
+                                    .video-missing {
+                                        background: #fff4e5;
+                                        border: 1px solid #f0c089;
+                                        color: #7a4a00;
+                                        padding: 14px 16px;
+                                        border-radius: 12px;
+                                        margin: 10px 0 26px;
+                                        font-weight: 600;
+                                    }
                                     .resources {
                                         background: var(--panel-2);
                                         padding: 18px;
@@ -744,9 +785,13 @@ export async function downloadCourse(options: DownloadOptions): Promise<Download
                                     </div>
                                     <div class="container">
                                         <h1>${escapeHtml(lessonData.title)}</h1>
-                                        ${hasVideo ? `<video controls src="${encodeURIComponent(videoFile)}"></video>` : ''}
+                                        ${hasVideo
+                                            ? `<video controls src="${encodeURIComponent(videoFile)}"></video>`
+                                            : videoUnavailable
+                                                ? `<p class="video-missing">⚠️ This lesson's video is no longer available at the source (removed or made private). ${escapeHtml(videoUnavailableReason ?? '')}</p>`
+                                                : ''}
                                         <div class="content">
-                                            ${localizedHtml}
+                                            ${contentResult.html}
                                         </div>
                                         ${resourcesHtml.length > 0 ? `
                                         <div class="resources">
@@ -784,6 +829,8 @@ export async function downloadCourse(options: DownloadOptions): Promise<Download
                                 resourcesCount: resourcesHtml.length,
                                 resourceFiles,
                                 videoFailed: videoFailed || undefined,
+                                videoUnavailable: videoUnavailable || undefined,
+                                videoUnavailableReason: videoUnavailableReason,
                                 resourceFailures: lessonResourceFailures || undefined,
                                 updatedAt: new Date().toISOString()
                             };
@@ -793,6 +840,7 @@ export async function downloadCourse(options: DownloadOptions): Promise<Download
                             completedLessons += 1;
                             failedResources += lessonResourceFailures;
                             if (videoFailed) failedVideos += 1;
+                            if (videoUnavailable) unavailableVideos += 1;
                             options.callbacks?.onLessonComplete?.({
                                 moduleIndex: mInfo.mIndex,
                                 lessonIndex: lIndex,
@@ -839,6 +887,7 @@ export async function downloadCourse(options: DownloadOptions): Promise<Download
             skippedLessons,
             failedResources,
             failedVideos,
+            unavailableVideos,
             downloadedVideos,
             downloadedVideoBytes,
             downloadedResources,
@@ -861,6 +910,9 @@ export async function downloadCourse(options: DownloadOptions): Promise<Download
         }
         if (failedVideos > 0) {
             logger.warn(`⚠️ ${failedVideos} video${failedVideos === 1 ? '' : 's'} missing from the backup (extraction or download failed) — re-run to retry.`);
+        }
+        if (unavailableVideos > 0) {
+            logger.warn(`🚫 ${unavailableVideos} video${unavailableVideos === 1 ? '' : 's'} unavailable at the source (removed/private) — recorded, not retried.`);
         }
         if (failedResources > 0) {
             logger.warn(`⚠️ ${failedResources} resource${failedResources === 1 ? '' : 's'} failed to download — re-run to retry.`);

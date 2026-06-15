@@ -241,8 +241,20 @@ export type LessonManifest = {
      * its absence marks an older manifest that must be re-scraped once.
      */
     resourceFiles?: string[];
-    /** True when the lesson has a video but its download failed. */
+    /**
+     * True when the lesson has a video but its download failed transiently
+     * (network, throttling, extraction) — the lesson stays incomplete so the
+     * next run retries it.
+     */
     videoFailed?: boolean;
+    /**
+     * True when the lesson's video is permanently gone at the source (deleted,
+     * private, removed). Unlike `videoFailed` this does NOT keep the lesson
+     * incomplete — retrying never recovers it — but records the gap honestly.
+     */
+    videoUnavailable?: boolean;
+    /** The yt-dlp reason line captured when `videoUnavailable` was set. */
+    videoUnavailableReason?: string;
     /** Number of resources that failed to download in the last run. */
     resourceFailures?: number;
     updatedAt: string;

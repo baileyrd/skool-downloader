@@ -38,6 +38,30 @@ describe('buildGoogleExportInfo', () => {
         expect(info?.exportUrl).toBe('https://docs.google.com/document/d/onlyID/export?format=pdf');
     });
 
+    it('strips the /u/<N>/ account-index prefix on a Sheet link (copied from the address bar)', () => {
+        const info = buildGoogleExportInfo(
+            'https://docs.google.com/spreadsheets/u/0/d/sheetID42/edit#gid=0'
+        );
+        expect(info).toEqual({
+            exportUrl: 'https://docs.google.com/spreadsheets/d/sheetID42/export?format=xlsx',
+            extension: 'xlsx'
+        });
+    });
+
+    it('strips a non-zero /u/<N>/ account-index prefix on a Doc link', () => {
+        const info = buildGoogleExportInfo(
+            'https://docs.google.com/document/u/1/d/1AbC_dEf-123/edit?usp=sharing'
+        );
+        expect(info?.exportUrl).toBe('https://docs.google.com/document/d/1AbC_dEf-123/export?format=pdf');
+    });
+
+    it('strips the /u/<N>/ prefix on a Slides link (path-form export)', () => {
+        const info = buildGoogleExportInfo(
+            'https://docs.google.com/presentation/u/0/d/deck-99/edit?slide=id.p1'
+        );
+        expect(info?.exportUrl).toBe('https://docs.google.com/presentation/d/deck-99/export/pptx');
+    });
+
     it('returns null for published-to-web URLs (/d/e/ tokens are not document IDs)', () => {
         expect(buildGoogleExportInfo(
             'https://docs.google.com/document/d/e/2PACX-token/pub'

@@ -112,6 +112,25 @@ describe('Downloader.downloadAsset', () => {
         expect(await listTmpFiles(path.dirname(outputPath))).toEqual([]);
     }, 4000);
 
+    it('aborts (does not hang) when the response stalls mid-body, leaving no files', async () => {
+        const { server, baseUrl } = await startServer((_req, res) => {
+            res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': '1000000' });
+            res.write('partial body then the server stops sending');
+            // Never end and never send more — the stream stalls open.
+        });
+        servers.push(server);
+
+        const outputPath = path.join(tmpDir, 'assets', 'stalled.png');
+        const downloader = new Downloader(silentLogger);
+
+        await expect(
+            downloader.downloadAsset(`${baseUrl}/stalled.png`, outputPath, { stallTimeoutMs: 300 })
+        ).rejects.toThrow(/stalled/i);
+
+        expect(fs.existsSync(outputPath)).toBe(false);
+        expect(await listTmpFiles(path.dirname(outputPath))).toEqual([]);
+    }, 4000);
+
     it('skips without contacting the server when a non-empty file already exists', async () => {
         let requestCount = 0;
         const { server, baseUrl } = await startServer((_req, res) => {

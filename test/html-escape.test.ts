@@ -4,7 +4,7 @@ import path from 'path';
 import fs from 'fs-extra';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { escapeHtml } from '../src/html-escape.js';
+import { escapeHtml, unescapeHtml } from '../src/html-escape.js';
 import { parseTipTap, parseTipTapContent } from '../src/scraper.js';
 import { regenerateIndex } from '../src/regenerate-index.js';
 
@@ -31,6 +31,33 @@ describe('escapeHtml', () => {
     it('double-escapes already-escaped input (escaping is not idempotent by design)', () => {
         expect(escapeHtml('&amp;')).toBe('&amp;amp;');
         expect(escapeHtml('&lt;b&gt;')).toBe('&amp;lt;b&amp;gt;');
+    });
+});
+
+describe('unescapeHtml', () => {
+    it('decodes each entity back to its character', () => {
+        expect(unescapeHtml('&amp;')).toBe('&');
+        expect(unescapeHtml('&lt;')).toBe('<');
+        expect(unescapeHtml('&gt;')).toBe('>');
+        expect(unescapeHtml('&quot;')).toBe('"');
+        expect(unescapeHtml('&#39;')).toBe("'");
+    });
+
+    it('round-trips any escaped value exactly (decode order is the inverse)', () => {
+        for (const raw of [
+            '<script>alert("xss") && \'pwn\'</script>',
+            'https://docs.google.com/d/x?a=1&b=2',
+            '&amp;',
+            '&lt;b&gt;',
+            'plain text 42'
+        ]) {
+            expect(unescapeHtml(escapeHtml(raw))).toBe(raw);
+        }
+    });
+
+    it('decodes an escaped ampersand-chain to a single entity (not over-decoded)', () => {
+        expect(unescapeHtml('&amp;amp;')).toBe('&amp;');
+        expect(unescapeHtml('&amp;lt;b&amp;gt;')).toBe('&lt;b&gt;');
     });
 });
 
