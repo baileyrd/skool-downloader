@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildGoogleExportInfo } from '../src/google-export.js';
+import { buildGoogleExportInfo, buildGoogleDriveInfo } from '../src/google-export.js';
 
 describe('buildGoogleExportInfo', () => {
     it('rewrites a Google Doc edit link to the PDF export endpoint', () => {
@@ -91,5 +91,36 @@ describe('buildGoogleExportInfo', () => {
 
     it('returns null for a docs.google.com URL with no /d/ ID', () => {
         expect(buildGoogleExportInfo('https://docs.google.com/document/u/0/')).toBeNull();
+    });
+});
+
+describe('buildGoogleDriveInfo', () => {
+    it('builds a direct-download URL from a /file/d/<id>/view link', () => {
+        expect(buildGoogleDriveInfo('https://drive.google.com/file/d/1AbC_dEf-123/view?usp=sharing')).toEqual({
+            id: '1AbC_dEf-123',
+            downloadUrl: 'https://drive.google.com/uc?export=download&id=1AbC_dEf-123&confirm=t'
+        });
+    });
+
+    it('reads the id from an open?id= link', () => {
+        expect(buildGoogleDriveInfo('https://drive.google.com/open?id=FILE42')?.id).toBe('FILE42');
+    });
+
+    it('reads the id from a uc?id= link on either Google host', () => {
+        expect(buildGoogleDriveInfo('https://drive.google.com/uc?id=FILE42&export=download')?.id).toBe('FILE42');
+        expect(buildGoogleDriveInfo('https://docs.google.com/uc?id=FILE42')?.id).toBe('FILE42');
+    });
+
+    it('returns null for editor docs (handled by buildGoogleExportInfo instead)', () => {
+        expect(buildGoogleDriveInfo('https://docs.google.com/document/d/DOC1/edit')).toBeNull();
+    });
+
+    it('returns null for a folder link (no file id)', () => {
+        expect(buildGoogleDriveInfo('https://drive.google.com/drive/folders/FOLDER1')).toBeNull();
+    });
+
+    it('returns null for non-Drive and unparseable URLs', () => {
+        expect(buildGoogleDriveInfo('https://example.com/file/d/X/view')).toBeNull();
+        expect(buildGoogleDriveInfo('not a url')).toBeNull();
     });
 });

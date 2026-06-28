@@ -23,6 +23,7 @@ work proceeds.
 | B15 | Localize Google Docs/Sheets/Slides linked *inline* in lesson body content (B8 covered only resource-panel attachments); dedupe per document; normalize `/u/<N>/` account-prefixed export URLs | P2 | done |
 | B16 | Video download robustness: `--socket-timeout` + no-output stall watchdog so a hung yt-dlp can't freeze a whole `skool all` run; classify permanently-unavailable source videos (deleted/private) so they're recorded once and not re-scraped every run; clean single-line error reason; same stall watchdog added to `downloadAsset` | P1 | done |
 | B17 | Keep `bin/yt-dlp` fresh (a long-running nightly eventually hits YouTube extraction breakage only a yt-dlp update fixes; binary was downloaded once and never refreshed). Added `skool update-ytdlp` command (`Downloader.updateBinary`). Optional best-effort auto-refresh-on-age left out by choice (a bad release could break working downloads — the nightly can call `update-ytdlp` on its own cadence) | P2 | done |
+| B18 | Extend external-file localization (B8/B15) beyond Google editor docs: download Google Drive files (`drive.google.com/file/d/…`, `open?id=`, `uc?id=`) and GitHub repositories (default-branch `archive/HEAD.zip`); unify detection across the resource-panel and inline-content flows; raise `downloadAsset`'s response timeout for slow on-the-fly export/archive generation | P2 | done |
 
 ---
 
@@ -222,3 +223,44 @@ each night while the summary misleadingly said "re-run to retry".
 classifier; a full `skool all` records the 9 dead videos as unavailable, the
 next run skips them (0 processed), and a forced single-lesson download still
 completes through the watchdog path; typecheck + tests green.
+
+## B18 — Google Drive + GitHub file localization (P2)
+
+`src/github-export.ts` (new), `src/google-export.ts` (`buildGoogleDriveInfo`),
+`src/external-files.ts` (new — unified detector), `src/content-links.ts`
+(generalized planner), `src/downloader.ts` (`downloadAsset` response timeout,
+`localizeContentLinks`), `src/index.ts` (resource-panel flow).
+
+B8/B15 localized only Google *editor* docs. Two common real-world cases were
+still left as bare external links: files hosted on **Google Drive**
+(`drive.google.com/file/d/<id>/view`, the type of which isn't an editor doc)
+and **GitHub repositories** linked from a lesson. Editor-doc exports also
+sometimes "only captured the link" because Google generates large PDF/PPTX
+exports on the fly and `downloadAsset`'s hardcoded 10s response timeout aborted
+before the first byte.
+
+- `detectDownloadableLink` unifies the three sources behind one entry point so
+  the resource-panel and inline-content flows handle them identically:
+  - Google editor docs → existing `/export` endpoints (pdf/xlsx/pptx).
+  - Google Drive files → `uc?export=download&id=<id>&confirm=t` (the
+    `confirm=t` skips the virus-scan interstitial for larger files); the file's
+    real type is unknown until fetched, so it's named from its label with no
+    forced extension.
+  - GitHub repos → `archive/HEAD.zip` (branch-agnostic, served by codeload with
+    no API rate limit; deep `/tree`, `/blob`, `.git` links collapse to the repo
+    root). Reserved site routes (`/features/…`, `/sponsors/…`) are rejected.
+- `content-links.ts` is generalized from `planGoogleDocLocalization` to
+  `planContentDownloads`, deduping per source key across URL variants and
+  naming/disambiguating files exactly as before (now also handling a `null`
+  extension for Drive files).
+- `downloadAsset` gains a `responseTimeoutMs` option; export/archive downloads
+  pass `EXPORT_RESPONSE_TIMEOUT_MS` (60s) so slow on-the-fly generation no
+  longer times out. Restricted files still fall back to the external link
+  (HTML-response guard), so there is no regression.
+
+**Done when:** unit tests cover GitHub repo detection (deep links, `.git`,
+reserved routes, gist/raw hosts), Google Drive ID extraction (path/`open`/`uc`
+forms), the unified detector, and inline planning/naming/dedupe for all three
+kinds; the GitHub `archive/HEAD.zip` endpoint is verified to return a real
+`application/zip` for valid repos and 404 for invalid ones; typecheck + tests
+green.

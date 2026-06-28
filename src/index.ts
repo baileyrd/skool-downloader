@@ -1,11 +1,11 @@
 import { Scraper, Module } from './scraper.js';
-import { Downloader, VideoDownloadError, type VideoQuality } from './downloader.js';
+import { Downloader, VideoDownloadError, EXPORT_RESPONSE_TIMEOUT_MS, type VideoQuality } from './downloader.js';
 import { regenerateIndex } from './regenerate-index.js';
 import { regenerateGroupIndex } from './regenerate-group-index.js';
 import { reconcileLessonDirs, type ExpectedLesson } from './reconcile-lessons.js';
 import { extractGroupSlug, reconcileGroupDir } from './reconcile-group.js';
 import { createConsoleLogger, withPrefix, type Logger } from './logger.js';
-import { buildGoogleExportInfo } from './google-export.js';
+import { detectDownloadableLink, describeDownloadKind } from './external-files.js';
 import {
     assignResourceFileNames,
     buildVideoFileName,
@@ -598,26 +598,30 @@ export async function downloadCourse(options: DownloadOptions): Promise<Download
                                         const externalUrl = res.downloadUrl;
                                         if (!externalUrl) return null;
 
-                                        // Google Docs/Sheets/Slides links can be localized via
-                                        // their unauthenticated export endpoints; other external
-                                        // hosts stay link-only.
-                                        const exportInfo = buildGoogleExportInfo(externalUrl);
-                                        if (exportInfo) {
+                                        // Google Docs/Sheets/Slides, Google Drive files, and
+                                        // GitHub repos can be localized via their unauthenticated
+                                        // download endpoints; other external hosts stay link-only.
+                                        const downloadable = detectDownloadableLink(externalUrl);
+                                        if (downloadable) {
                                             const baseName = sanitizeName(res.title);
-                                            const safeFileName = baseName.toLowerCase().endsWith(`.${exportInfo.extension}`)
-                                                ? baseName
-                                                : `${baseName}.${exportInfo.extension}`;
+                                            const ext = downloadable.extension;
+                                            const safeFileName = ext
+                                                ? (baseName.toLowerCase().endsWith(`.${ext}`) ? baseName : `${baseName}.${ext}`)
+                                                : baseName;
                                             const resPath = path.join(resourcesDir, safeFileName);
                                             try {
                                                 updateStatus('Downloading resources...');
-                                                lessonLogger.info(`    ⬇️  Exporting Google resource: ${res.title}`);
-                                                if (await downloader.downloadAsset(exportInfo.exportUrl, resPath, { rejectHtmlResponse: true })) {
+                                                lessonLogger.info(`    ⬇️  Downloading ${describeDownloadKind(downloadable.kind)}: ${res.title}`);
+                                                if (await downloader.downloadAsset(downloadable.url, resPath, {
+                                                    rejectHtmlResponse: true,
+                                                    responseTimeoutMs: EXPORT_RESPONSE_TIMEOUT_MS
+                                                })) {
                                                     downloadedResources += 1;
                                                 }
                                                 resourceFiles.push(safeFileName);
                                                 return `<li><a href="resources/${encodeURIComponent(safeFileName)}" target="_blank">${escapeHtml(res.title)}</a></li>`;
                                             } catch (err) {
-                                                lessonLogger.warn(`    ⚠️ Could not export Google resource "${res.title}" (sign-in required or download disabled) — keeping external link; offline backup is incomplete.`);
+                                                lessonLogger.warn(`    ⚠️ Could not download ${describeDownloadKind(downloadable.kind)} "${res.title}" (sign-in required or download disabled) — keeping external link; offline backup is incomplete.`);
                                             }
                                         }
                                         lessonLogger.info(`    🔗 External resource linked: ${res.title}`);
@@ -660,12 +664,13 @@ export async function downloadCourse(options: DownloadOptions): Promise<Download
                                 results.forEach(r => { if (r) resourcesHtml.push(r); });
                             }
 
-                            // Google Docs/Sheets/Slides linked inline in the lesson
-                            // body (not as resource attachments) are localized into
-                            // the same resources/ folder and their links rewritten.
-                            // Restricted files stay as external links. Localized
-                            // files join resourceFiles so completeness verifies them.
-                            updateStatus('Localizing linked Google Docs...');
+                            // Localizable files linked inline in the lesson body
+                            // (Google Docs/Drive files/GitHub repos, not resource
+                            // attachments) are downloaded into the same resources/
+                            // folder and their links rewritten. Restricted files stay
+                            // as external links. Localized files join resourceFiles so
+                            // completeness verifies them.
+                            updateStatus('Localizing linked files...');
                             const contentResult = await downloader.localizeContentLinks(localizedHtml, lessonDir, {
                                 usedFileNames: resourceFiles,
                                 logger: lessonLogger

@@ -65,3 +65,57 @@ export function buildGoogleExportInfo(url: string): GoogleExportInfo | null {
 
     return { exportUrl, extension };
 }
+
+export interface GoogleDriveInfo {
+    /** The Drive file ID. */
+    id: string;
+    /**
+     * Unauthenticated direct-download URL. Works for files shared "anyone with
+     * the link". The file's real type is only known once the bytes arrive
+     * (Drive hosts PDFs, zips, images, …), so callers name it from its label
+     * rather than a fixed extension.
+     */
+    downloadUrl: string;
+}
+
+/**
+ * If `url` is a Google Drive *file* link (not an editor doc — those are handled
+ * by {@link buildGoogleExportInfo}), return its ID and direct-download URL;
+ * otherwise `null`.
+ *
+ * Recognizes the two shapes that carry a file ID:
+ * - `drive.google.com/file/d/<id>/view`
+ * - `drive.google.com/open?id=<id>` and the `/uc?id=<id>` variants (on either
+ *   `drive.google.com` or `docs.google.com`).
+ */
+export function buildGoogleDriveInfo(url: string): GoogleDriveInfo | null {
+    let parsed: URL;
+    try {
+        parsed = new URL(url);
+    } catch {
+        return null;
+    }
+
+    if (parsed.hostname !== 'drive.google.com' && parsed.hostname !== 'docs.google.com') {
+        return null;
+    }
+
+    let id: string | null = null;
+    const pathMatch = parsed.pathname.match(/^\/file\/d\/([a-zA-Z0-9_-]+)/);
+    if (pathMatch) {
+        id = pathMatch[1];
+    } else if (parsed.pathname === '/open' || parsed.pathname === '/uc') {
+        id = parsed.searchParams.get('id');
+    }
+
+    if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) {
+        return null;
+    }
+
+    return {
+        id,
+        // `confirm=t` bypasses the "can't scan this file for viruses"
+        // interstitial Drive serves for larger files; small files ignore it.
+        downloadUrl: `https://drive.google.com/uc?export=download&id=${id}&confirm=t`,
+    };
+}
