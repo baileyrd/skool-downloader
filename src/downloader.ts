@@ -10,7 +10,8 @@ import { pipeline } from 'node:stream/promises';
 import { createConsoleLogger, type Logger } from './logger.js';
 import { COOKIES_TXT_PATH } from './auth.js';
 import { PACKAGE_ROOT } from './shared.js';
-import { planGoogleDocLocalization, applyContentLinkRewrites } from './content-links.js';
+import { planContentDownloads, applyContentLinkRewrites } from './content-links.js';
+import { describeDownloadKind } from './external-files.js';
 
 const YTDlpWrap = (YTDlpWrapPkg as any).default || YTDlpWrapPkg;
 
@@ -59,6 +60,13 @@ const VIDEO_STALL_TIMEOUT_MS = 180_000;
 // that stops sending mid-body would hang the pipeline forever. If no bytes are
 // written for this long the request is aborted so the run keeps moving.
 const ASSET_STALL_TIMEOUT_MS = 60_000;
+
+// Time-to-first-response budget for export/archive downloads. Google generates
+// PDF/XLSX/PPTX exports on the fly and GitHub assembles a source archive on
+// request, so the first byte can take far longer than for a static CDN asset —
+// the default 10s response timeout aborts large exports before they even
+// begin. Once bytes flow, ASSET_STALL_TIMEOUT_MS governs.
+export const EXPORT_RESPONSE_TIMEOUT_MS = 60_000;
 
 /**
  * Strips the query string and hash from a URL for logging. Skool's HLS
@@ -413,11 +421,15 @@ export class Downloader {
      * @param options.stallTimeoutMs - Abort the download if no bytes are
      *   written for this long (default {@link ASSET_STALL_TIMEOUT_MS}); guards
      *   against a CDN that stops sending mid-body. Exposed for tests.
+     * @param options.responseTimeoutMs - Time-to-first-response budget (default
+     *   10s). Raise it for export/archive endpoints (Google exports, GitHub
+     *   source archives) that generate the file on the fly and are slow to
+     *   start; see {@link EXPORT_RESPONSE_TIMEOUT_MS}.
      */
     async downloadAsset(
         url: string,
         outputPath: string,
-        options: { rejectHtmlResponse?: boolean; stallTimeoutMs?: number } = {}
+        options: { rejectHtmlResponse?: boolean; stallTimeoutMs?: number; responseTimeoutMs?: number } = {}
     ): Promise<boolean> {
         await fs.ensureDir(path.dirname(outputPath));
 
@@ -441,7 +453,7 @@ export class Downloader {
                 'Referer': 'https://www.skool.com/',
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
             },
-            timeout: 10000,
+            timeout: options.responseTimeoutMs ?? 10000,
             signal: controller.signal
         });
 
@@ -548,17 +560,19 @@ export class Downloader {
     }
 
     /**
-     * Downloads Google Docs/Sheets/Slides files *linked from lesson content*
-     * (not resource-panel attachments) into `<outputDir>/resources/` and
-     * rewrites their anchors to the local copies.
+     * Downloads localizable files *linked from lesson content* (not
+     * resource-panel attachments) into `<outputDir>/resources/` and rewrites
+     * their anchors to the local copies. Handles Google Docs/Sheets/Slides,
+     * Google Drive files, and GitHub repositories (see
+     * {@link detectDownloadableLink}).
      *
-     * Each distinct document is fetched once even when linked many times; a
-     * restricted file (export returns a sign-in page) is left as its original
-     * external link rather than failing the lesson — these are best-effort,
-     * exactly like external resources.
+     * Each distinct source is fetched once even when linked many times; a
+     * restricted file (export/download returns a sign-in page) is left as its
+     * original external link rather than failing the lesson — these are
+     * best-effort, exactly like external resources.
      *
      * `options.usedFileNames` are filenames already taken in the lesson's
-     * `resources/` folder (the attachment names), so localized docs never
+     * `resources/` folder (the attachment names), so localized files never
      * collide with them.
      *
      * Returns the rewritten HTML, the local filenames created (for the lesson
@@ -570,13 +584,13 @@ export class Downloader {
         options: { usedFileNames?: Iterable<string>; logger?: Logger } = {}
     ): Promise<{ html: string; files: string[]; downloaded: number; failures: number }> {
         const log = options.logger ?? this.logger;
-        const docs = planGoogleDocLocalization(html, options.usedFileNames);
+        const docs = planContentDownloads(html, options.usedFileNames);
         if (docs.length === 0) {
             return { html, files: [], downloaded: 0, failures: 0 };
         }
 
         const resourcesDir = path.join(outputDir, 'resources');
-        log.info(`      🔗 Localizing ${docs.length} linked Google Doc${docs.length === 1 ? '' : 's'}...`);
+        log.info(`      🔗 Localizing ${docs.length} linked file${docs.length === 1 ? '' : 's'}...`);
 
         const rewrites = new Map<string, string>();
         const files: string[] = [];
@@ -586,7 +600,10 @@ export class Downloader {
         await Promise.all(docs.map(async (doc) => {
             const outputPath = path.join(resourcesDir, doc.file);
             try {
-                if (await this.downloadAsset(doc.exportUrl, outputPath, { rejectHtmlResponse: true })) {
+                if (await this.downloadAsset(doc.url, outputPath, {
+                    rejectHtmlResponse: true,
+                    responseTimeoutMs: EXPORT_RESPONSE_TIMEOUT_MS
+                })) {
                     downloaded += 1;
                 }
                 files.push(doc.file);
@@ -594,7 +611,7 @@ export class Downloader {
                 for (const href of doc.hrefs) rewrites.set(href, local);
             } catch {
                 failures += 1;
-                log.warn(`      ⚠️ Could not export linked Google file "${doc.label}" (sign-in required or download disabled) — keeping external link.`);
+                log.warn(`      ⚠️ Could not download linked ${describeDownloadKind(doc.kind)} "${doc.label}" (sign-in required or download disabled) — keeping external link.`);
             }
         }));
 

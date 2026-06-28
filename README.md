@@ -10,6 +10,7 @@ This tool downloads video content, localizes images, preserves course attachment
 - **📹 Compatible Video:** Downloads up to 1080p, preferring H.264/AAC so the resulting `.mp4` plays everywhere, and applies `+faststart` for instant browser playback. Use `--quality best` for the highest available quality (can mean 4K VP9 — far larger files with patchier player support) or e.g. `--quality 720` to save disk.
 - **📄 Asset Localization:** Downloads all lesson images locally and rewrites HTML paths for true offline 100% viewing.
 - **📎 Resource Preservation:** Automatically fetches course attachments (PDFs, DOCX, etc.) via Skool's API.
+- **🔗 External File Localization:** Link-shared Google Docs/Sheets/Slides (exported to PDF/XLSX/PPTX), Google Drive files, and GitHub repositories (downloaded as a `.zip` of the default branch) are pulled into the lesson's `resources/` folder and their links rewritten — whether they're resource-panel attachments or linked inline in the lesson body. Restricted files that need a sign-in stay as external links.
 - **🎯 Single Lesson Mode:** Download a whole course or just a single lesson using a specific URL.
 - **🛠 Interrupted Download Recovery:** Skips already downloaded files and includes a tool to regenerate the index page.
 
